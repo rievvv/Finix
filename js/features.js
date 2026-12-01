@@ -318,28 +318,44 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     const unpaid = unpaidInCycle();
     const unpaidTotal = unpaid.reduce((a, o) => a + o.nom, 0);
 
-    // Total anggaran siklus ini vs semua pengeluaran siklus ini, dibandingkan dengan uang yang masih ada di seluruh pocket
-    const totalAnggaran = S.envelopes.reduce((a, e) => a + ((cd.alokasi || {})[e.id] || 0), 0);
-    const terpakai = S.tx.filter((x) => x.jenis === "keluar").reduce((a, x) => a + x.nominal, 0);
-    const sisaAnggaran = totalAnggaran - terpakai;
+    // Atas: saldo seluruh pocket, bar uang terpakai, lalu kewajiban yang belum dibayar (anggaran + tagihan)
     const uangPocket = S.pockets.reduce((a, p) => a + (p.saldo || 0), 0);
+    const totalAnggaran = S.envelopes.reduce((a, e) => a + ((cd.alokasi || {})[e.id] || 0), 0);
+    const keluar = S.tx.filter((x) => x.jenis === "keluar");
+    const terpakai = keluar.reduce((a, x) => a + x.nominal, 0);
     const pct = totalAnggaran > 0 ? (terpakai / totalAnggaran) * 100 : (terpakai > 0 ? 100 : 0);
-    const over = terpakai > totalAnggaran;
-    $("bud-aman").textContent = fmtRp(totalAnggaran);
+    const spentCat = {};
+    keluar.forEach((x) => { spentCat[x.categoryId] = (spentCat[x.categoryId] || 0) + x.nominal; });
+    // Anggaran belum dibayar = sisa anggaran tiap kategori (boleh kurang dari nominal, tidak boleh lebih).
+    // Pos tagihan dilewati karena kewajibannya sudah dihitung di "tagihan belum dibayar".
+    const envTag = billEnvelope();
+    let belum = 0, lebih = 0;
+    const sisaList = [], lebihList = [];
+    S.categories.filter((k) => !k.bebas && !(envTag && k.envelopeId === envTag.id)).forEach((k) => {
+      const b = catBudget(k, c), u = spentCat[k.id] || 0;
+      if (b > u) { belum += b - u; sisaList.push([k, b - u]); }
+      else if (u > b) { lebih += u - b; lebihList.push([k, u - b]); }
+    });
+    sisaList.sort((x, y) => y[1] - x[1]);
+    const wajib = belum + unpaidTotal;
+    const bebasSetelah = uangPocket - wajib;
+    $("bud-aman").textContent = S.mask(fmtRp(uangPocket));
     $("bud-bar").style.width = Math.min(100, pct) + "%";
-    $("bud-bar").style.background = over ? "#EF4444" : pct >= 80 ? "#F59E0B" : "#10B981";
-    $("bud-perhari").textContent = `Terpakai ${fmtRp(terpakai)} dari ${fmtRp(totalAnggaran)} (${Math.round(pct)}%) · dari seluruh pengeluaran siklus ini`;
+    $("bud-bar").style.background = pct > 100 ? "#EF4444" : pct >= 80 ? "#F59E0B" : "#10B981";
+    $("bud-perhari").textContent = `Uang terpakai ${fmtRp(terpakai)} dari total anggaran ${fmtRp(totalAnggaran)} (${Math.round(pct)}%)`;
     $("bud-detail").innerHTML = `
       <div class="kv"><span>Total terpakai bulan ini</span><b>${fmtRp(terpakai)}</b></div>
-      <div class="kv ${over ? "bad" : ""}"><span>${over ? "Overbudget" : "Sisa anggaran"}</span><b>${over ? "−" : ""}${fmtRp(Math.abs(sisaAnggaran))}</b></div>
-      <div class="kv"><span>Uang tersisa di seluruh pocket</span><b>${esc(S.mask(fmtRp(uangPocket)))}</b></div>
-      <div class="kv"><span>Tagihan belum dibayar (${unpaid.length})</span><b>${fmtRp(unpaidTotal)}</b></div>`;
-    $("bud-note").textContent = over
-      ? `Pengeluaranmu sudah melebihi anggaran ${fmtRp(-sisaAnggaran)}. Tahan dulu pengeluaran yang tidak penting.`
-      : sisaAnggaran > uangPocket
-        ? `Sisa anggaranmu (${fmtRp(sisaAnggaran)}) lebih besar dari uang di pocket. Jangan habiskan semuanya supaya tidak minus.`
-        : pct >= 80 ? "Anggaran hampir habis, pakai seperlunya ya ⚠️" : "Pemakaianmu masih aman dalam anggaran 👍";
-    $("bud-hero").dataset.bad = over ? "1" : "";
+      <div class="kv"><span>Anggaran belum dibayar</span><b>${fmtRp(belum)}</b></div>
+      ${sisaList.slice(0, 6).map(([k, v]) => `<div class="kv"><span>&nbsp;&nbsp;${esc(k.ikon || "")} ${esc(k.nama)}</span><b>${fmtRp(v)}</b></div>`).join("")}
+      ${sisaList.length > 6 ? `<div class="kv"><span>&nbsp;&nbsp;+${sisaList.length - 6} kategori lain</span><b>${fmtRp(sisaList.slice(6).reduce((a, x) => a + x[1], 0))}</b></div>` : ""}
+      <div class="kv"><span>Tagihan belum dibayar (${unpaid.length})</span><b>${fmtRp(unpaidTotal)}</b></div>
+      ${lebih > 0 ? `<div class="kv bad"><span>Melebihi anggaran (${lebihList.length} kategori)</span><b>${fmtRp(lebih)}</b></div>` : ""}
+      <div class="kv ${bebasSetelah < 0 ? "bad" : ""}"><span>Saldo setelah semua kewajiban</span><b>${bebasSetelah < 0 ? "−" : ""}${esc(S.mask(fmtRp(Math.abs(bebasSetelah))))}</b></div>`;
+    $("bud-note").textContent = bebasSetelah < 0
+      ? `Saldo pocketmu kurang ${fmtRp(-bebasSetelah)} untuk menutup anggaran dan tagihan yang belum dibayar. Kurangi pengeluaran di luar kewajiban.`
+      : lebih > 0 ? `Ada ${lebihList.length} kategori yang sudah melebihi anggaran (${lebihList.slice(0, 3).map(([k]) => k.nama).join(", ")}). Usahakan jangan bertambah.`
+      : "Semua kewajiban bulan ini masih tertutup oleh saldo pocketmu 👍";
+    $("bud-hero").dataset.bad = bebasSetelah < 0 || lebih > 0 ? "1" : "";
 
     // Anggaran per kategori, dikelompokkan per pos
     const spent = {};
