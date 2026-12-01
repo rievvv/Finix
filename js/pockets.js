@@ -647,6 +647,39 @@ export function createPockets({ db, S, $, esc, toast }) {
     toast(`💼 ${fmtRp(nominal)} masuk ke ${pk(pid).nama}`);
   };
 
+  /* ---------- Bayar tagihan: pocket + tanggal + jam dalam satu popup ---------- */
+  const pay = { cb: null, nom: 0 };
+  const tutupPay = () => { $("pay-sheet").hidden = true; pay.cb = null; };
+  S.bayarTagihan = ({ nama, ikon, nom }, cb) => {
+    if (!S.pockets.length) { toast("Buat pocket dulu di menu Pocket ya"); return; }
+    pay.cb = cb; pay.nom = nom;
+    const now = new Date();
+    $("pay-title").textContent = `${ikon || "🧾"} Bayar ${nama}`;
+    $("pay-nom").textContent = fmtRp(nom);
+    fillSelect($("pay-pocket"), S.pockets, ls.get("finix-from-tagihan"));
+    $("pay-date").min = windowStartKey(); $("pay-date").removeAttribute("max"); $("pay-date").value = dateKey(now);
+    $("pay-time").value = hhmm(now);
+    $("pay-error").textContent = ""; dateInfo($("pay-date"), $("pay-info"));
+    $("pay-sheet").hidden = false;
+  };
+  $("pay-date").addEventListener("change", () => dateInfo($("pay-date"), $("pay-info")));
+  $("pay-close").onclick = tutupPay;
+  $("pay-sheet").addEventListener("click", (e) => { if (e.target === $("pay-sheet")) tutupPay(); });
+  $("pay-save").onclick = () => {
+    const err = $("pay-error"); err.textContent = "";
+    const pid = $("pay-pocket").value, dk = $("pay-date").value, tm = $("pay-time").value || "12:00";
+    if (!pk(pid)) { err.textContent = "Pilih pocket pembayarannya dulu ya."; return; }
+    if (!dk) { err.textContent = "Isi tanggal bayarnya dulu ya."; return; }
+    const wk = windowStartKey();
+    if (dk < wk) { err.textContent = `Tanggal paling awal yang bisa dipakai ${fmtTglLengkap(wk)} (12 siklus ke belakang).`; return; }
+    if ((pk(pid).saldo || 0) < pay.nom && !confirm(`Saldo ${pk(pid).nama} (${fmtRp(pk(pid).saldo || 0)}) kurang dari ${fmtRp(pay.nom)}. Tetap dicatat?`)) return;
+    const [hh, mi] = tm.split(":").map(Number), when = parseKey(dk); when.setHours(hh || 0, mi || 0, new Date().getSeconds(), 0);
+    const cb = pay.cb; tutupPay();
+    ls.set("finix-from-tagihan", pid);
+    if (cb) cb(pid, when);
+  };
+  S.cycleOfKey = cycleOfKey; S.ensureCycleDoc = ensureCycleDoc;
+
   /* ---------- Pilih pocket (dipakai saat menandai tagihan lunas) ---------- */
   let pickCb = null;
   S.pickPocket = (title, cb) => {

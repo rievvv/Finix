@@ -691,15 +691,16 @@ label.check input{width:22px;height:22px;min-height:0;margin:0;flex:none;accent-
     <div>
       <div class="mini-brand"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#finix-mark"/></svg>Finix</div>
       <h2>Anggaran</h2>
-      <div class="muted">Perkiraan uang yang bisa kamu pakai</div>
+      <div class="muted">Pantau pemakaianmu supaya tidak overbudget</div>
     </div>
     <button class="mini-btn" type="button" data-export="Anggaran" style="min-height:46px;padding:0 14px">⬇ Export</button>
   </div>
   <div class="cols">
     <div class="col">
       <div id="bud-hero" class="card hero">
-        <div class="lbl" style="margin-top:0">Aman dipakai sampai gajian</div>
+        <div class="lbl" style="margin-top:0">Total anggaran bulan ini</div>
         <div id="bud-aman" class="amount">Rp 0</div>
+        <div class="bar" style="margin:12px 0 6px"><i id="bud-bar" style="display:block;height:100%;width:0;border-radius:999px"></i></div>
         <div id="bud-perhari" class="sub"></div>
         <div id="bud-detail" class="kvs"></div>
         <p id="bud-note" class="msg-txt"></p>
@@ -1161,6 +1162,22 @@ label.check input{width:22px;height:22px;min-height:0;margin:0;flex:none;accent-
     <div id="gr-info" class="muted" style="margin:-6px 0 12px" hidden></div>
     <p id="gr-error" class="error" role="alert"></p>
     <button id="gr-save" class="btn primary" type="button">Catat gaji masuk</button>
+  </div>
+</div>
+
+<!-- ========== BAYAR TAGIHAN ========== -->
+<div id="pay-sheet" class="sheet-wrap" hidden>
+  <div class="sheet" role="dialog" aria-label="Bayar tagihan">
+    <div class="sheet-head"><h3 id="pay-title">Bayar tagihan</h3><button id="pay-close" class="link" type="button">Tutup</button></div>
+    <div class="card" style="text-align:center;margin-bottom:14px"><div class="muted">Nominal tagihan</div><div id="pay-nom" style="font-size:26px;font-weight:800"></div></div>
+    <label>Diambil dari pocket<select id="pay-pocket" class="sel"></select></label>
+    <div style="display:flex;gap:10px">
+      <label style="flex:3">Tanggal bayar<input id="pay-date" type="date"></label>
+      <label style="flex:2">Jam<input id="pay-time" type="time"></label>
+    </div>
+    <div id="pay-info" class="muted" style="margin:-6px 0 12px" hidden></div>
+    <p id="pay-error" class="error" role="alert"></p>
+    <button id="pay-save" class="btn primary" type="button">✔ Tandai lunas</button>
   </div>
 </div>
 

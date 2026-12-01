@@ -315,23 +315,31 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
   function renderBudget() {
     if (!ready()) return;
     const cd = S.cycleDoc, c = S.cycle;
-    const g = guard();
     const unpaid = unpaidInCycle();
     const unpaidTotal = unpaid.reduce((a, o) => a + o.nom, 0);
-    const plan = planMoney({ guard: g, cycleDoc: cd, envelopes: S.envelopes, unpaidTotal, cycle: c });
 
-    $("bud-aman").textContent = fmtRp(plan.aman);
-    $("bud-perhari").textContent = `≈ ${fmtRp(plan.perHari)} per hari selama ${c.daysLeft} hari lagi`;
-    const envName = plan.env ? plan.env.nama : "pos tagihan";
+    // Total anggaran siklus ini vs semua pengeluaran siklus ini, dibandingkan dengan uang yang masih ada di seluruh pocket
+    const totalAnggaran = S.envelopes.reduce((a, e) => a + ((cd.alokasi || {})[e.id] || 0), 0);
+    const terpakai = S.tx.filter((x) => x.jenis === "keluar").reduce((a, x) => a + x.nominal, 0);
+    const sisaAnggaran = totalAnggaran - terpakai;
+    const uangPocket = S.pockets.reduce((a, p) => a + (p.saldo || 0), 0);
+    const pct = totalAnggaran > 0 ? (terpakai / totalAnggaran) * 100 : (terpakai > 0 ? 100 : 0);
+    const over = terpakai > totalAnggaran;
+    $("bud-aman").textContent = fmtRp(totalAnggaran);
+    $("bud-bar").style.width = Math.min(100, pct) + "%";
+    $("bud-bar").style.background = over ? "#EF4444" : pct >= 80 ? "#F59E0B" : "#10B981";
+    $("bud-perhari").textContent = `Terpakai ${fmtRp(terpakai)} dari ${fmtRp(totalAnggaran)} (${Math.round(pct)}%) · dari seluruh pengeluaran siklus ini`;
     $("bud-detail").innerHTML = `
-      <div class="kv"><span>Sisa uang harian</span><b>${fmtRp(g.remaining)}</b></div>
-      <div class="kv"><span>Tagihan belum dibayar (${unpaid.length})</span><b>${fmtRp(unpaidTotal)}</b></div>
-      <div class="kv"><span>Tersedia di pos ${esc(envName)}</span><b>${fmtRp(plan.posSisa)}</b></div>
-      ${plan.kekurangan > 0 ? `<div class="kv bad"><span>Kurang, diambil dari uang harian</span><b>−${fmtRp(plan.kekurangan)}</b></div>` : ""}`;
-    $("bud-note").textContent = plan.kekurangan > 0
-      ? `Pos ${envName} kurang ${fmtRp(plan.kekurangan)} untuk tagihan sebelum gajian, jadi uang harianmu dikurangi supaya semua tagihan tetap terbayar.`
-      : unpaid.length ? "Pos tagihanmu cukup untuk semua tagihan sebelum gajian 👍" : "Belum ada tagihan sebelum gajian. Tambahkan di menu Tagihan supaya perhitungan makin akurat.";
-    $("bud-hero").dataset.bad = plan.kekurangan > 0 ? "1" : "";
+      <div class="kv"><span>Total terpakai bulan ini</span><b>${fmtRp(terpakai)}</b></div>
+      <div class="kv ${over ? "bad" : ""}"><span>${over ? "Overbudget" : "Sisa anggaran"}</span><b>${over ? "−" : ""}${fmtRp(Math.abs(sisaAnggaran))}</b></div>
+      <div class="kv"><span>Uang tersisa di seluruh pocket</span><b>${esc(S.mask(fmtRp(uangPocket)))}</b></div>
+      <div class="kv"><span>Tagihan belum dibayar (${unpaid.length})</span><b>${fmtRp(unpaidTotal)}</b></div>`;
+    $("bud-note").textContent = over
+      ? `Pengeluaranmu sudah melebihi anggaran ${fmtRp(-sisaAnggaran)}. Tahan dulu pengeluaran yang tidak penting.`
+      : sisaAnggaran > uangPocket
+        ? `Sisa anggaranmu (${fmtRp(sisaAnggaran)}) lebih besar dari uang di pocket. Jangan habiskan semuanya supaya tidak minus.`
+        : pct >= 80 ? "Anggaran hampir habis, pakai seperlunya ya ⚠️" : "Pemakaianmu masih aman dalam anggaran 👍";
+    $("bud-hero").dataset.bad = over ? "1" : "";
 
     // Anggaran per kategori, dikelompokkan per pos
     const spent = {};
@@ -703,22 +711,23 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     return S.envelopes.find((e) => e.id === "cicilan") || S.envelopes.find((e) => e.tipe === "wajib" && !e.untukHarian) || null;
   }
 
-  function payBill(bill, y, m, pocketId, nom) {
-    const env = billEnvelope();
-    if (!env) { toast("Pos untuk tagihan belum ada"); return; }
-    const uid = S.user.uid, now = new Date();
+  // Pos tidak perlu dipilih: dipakai pos tagihan/cicilan kalau ada, kalau tidak pos non-harian pertama
+  async function payBill(bill, y, m, pocketId, nom, when) {
+    const env = billEnvelope() || S.envelopes.find((e) => !e.untukHarian) || S.envelopes[0] || null;
+    const uid = S.user.uid, dk = dateKey(when), cyc = S.cycleOfKey(dk);
+    await S.ensureCycleDoc(cyc);
     const txRef = doc(collection(db, "users", uid, "transactions"));
     const batch = writeBatch(db);
     batch.set(txRef, {
-      jenis: "keluar", nominal: nom, pocketId, categoryId: CAT_TAGIHAN.id, envelopeId: env.id, cycleId: S.cycle.id,
-      catatan: `Tagihan: ${bill.nama}`.slice(0, 60), tanggal: Timestamp.fromDate(now), hariKe: dateKey(now), tagihanId: bill.id,
+      jenis: "keluar", nominal: nom, pocketId, categoryId: CAT_TAGIHAN.id, envelopeId: env ? env.id : null, cycleId: cyc.id,
+      catatan: `Tagihan: ${bill.nama}`.slice(0, 60), tanggal: Timestamp.fromDate(when), hariKe: dk, tagihanId: bill.id,
     });
-    batch.update(doc(db, "users", uid, "cycles", S.cycle.id), { ["terpakai." + env.id]: increment(nom), totalTerpakai: increment(nom) });
+    if (env) batch.set(doc(db, "users", uid, "cycles", cyc.id), { terpakai: { [env.id]: increment(nom) }, totalTerpakai: increment(nom) }, { merge: true });
     if (S.pockets.some((p) => p.id === pocketId)) batch.update(doc(db, "users", uid, "pockets", pocketId), { saldo: increment(-nom) });
-    batch.update(doc(db, "users", uid, "bills", bill.id), { ["paid." + paidKey(y, m)]: { tx: txRef.id, cyc: S.cycle.id, nom, at: dateKey(now), pk: pocketId } });
+    batch.update(doc(db, "users", uid, "bills", bill.id), { ["paid." + paidKey(y, m)]: { tx: txRef.id, cyc: cyc.id, nom, at: dk, pk: pocketId } });
     batch.set(doc(db, "directory", uid), { jumlahCatatan: increment(1), lastActive: serverTimestamp() }, { merge: true });
     batch.commit().catch((err) => { console.error(err); toast("Gagal menandai lunas. Coba lagi ya."); });
-    toast(`${bill.ikon || "🧾"} ${bill.nama} lunas, tercatat di pos ${env.nama}`);
+    toast(`✅ Tagihan ${bill.nama} selesai dibayar`);
   }
 
   function unpayBill(bill, y, m) {
@@ -749,7 +758,7 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
       const y = Number(el.dataset.y), m = Number(el.dataset.m);
       const occ = occurrencesInMonth([bill], y, m)[0];
       const nom = occ ? occ.nom : bill.nominal;
-      S.pickPocket("Dibayar dari pocket mana?", (pid) => payBill(bill, y, m, pid, nom));
+      S.bayarTagihan({ nama: bill.nama, ikon: bill.ikon, nom }, (pid, when) => payBill(bill, y, m, pid, nom, when));
     }
     else if (el.dataset.act === "unpay" && bill) unpayBill(bill, Number(el.dataset.y), Number(el.dataset.m));
   });
