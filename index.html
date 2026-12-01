@@ -678,7 +678,7 @@ label.check input{width:22px;height:22px;min-height:0;margin:0;flex:none;accent-
     <button type="button" data-j="tarik">Tarik</button>
   </div>
   <div class="filters">
-    <select id="tx-period" class="sel"><option value="now">Siklus ini</option><option value="prev">Siklus lalu</option><option value="all">6 siklus terakhir</option></select>
+    <select id="tx-period" class="sel"><option value="now">Siklus ini</option><option value="prev">Siklus lalu</option><option value="next">Siklus depan</option><option value="all">Semua catatan</option></select>
     <select id="tx-pocket" class="sel"></select>
   </div>
   <input id="tx-q" type="search" placeholder="Cari kategori, catatan, atau pocket" autocomplete="off" style="margin-bottom:6px">
@@ -982,7 +982,13 @@ label.check input{width:22px;height:22px;min-height:0;margin:0;flex:none;accent-
     <label id="x-wrap-to" hidden><span id="x-to-lbl">Ke pocket</span><select id="x-to" class="sel"></select></label>
     <label id="x-wrap-fee" hidden>Biaya admin (opsional, Rp)<input id="x-fee" type="text" inputmode="numeric" placeholder="0" autocomplete="off"></label>
     <label id="x-wrap-alok" class="check" hidden><input id="x-alok" type="checkbox"><span>Tambahkan ke jatah anggaran (dibagi otomatis ke pos). Biarkan mati untuk gaji, karena gaji sudah dibagi otomatis tiap siklus.</span></label>
-    <label id="x-wrap-date">Tanggal<input id="x-date" type="date"></label>
+    <div id="x-wrap-date">
+      <div style="display:flex;gap:10px">
+        <label style="flex:3">Tanggal<input id="x-date" type="date"></label>
+        <label style="flex:2">Jam<input id="x-time" type="time"></label>
+      </div>
+      <div id="x-date-info" class="muted" style="margin:-6px 0 12px" hidden></div>
+    </div>
     <input id="x-note" type="text" maxlength="60" placeholder="Catatan singkat (boleh dikosongi)" style="margin-bottom:10px">
     <p id="x-error" class="error" role="alert"></p>
     <button id="x-save" class="btn primary" type="button">Catat</button>
@@ -1139,6 +1145,22 @@ label.check input{width:22px;height:22px;min-height:0;margin:0;flex:none;accent-
     <p id="ef-error" class="error" role="alert"></p>
     <button id="ef-save" class="btn primary" type="button">Simpan</button>
     <button id="ef-delete" class="btn ghost" type="button" style="margin-top:10px;color:var(--merah)" hidden>Hapus pos</button>
+  </div>
+</div>
+
+<!-- ========== GAJI DITERIMA ========== -->
+<div id="gr-sheet" class="sheet-wrap" hidden>
+  <div class="sheet" role="dialog" aria-label="Gaji diterima">
+    <div class="sheet-head"><h3 id="gr-title">Gaji diterima</h3><button id="gr-close" class="link" type="button">Tutup</button></div>
+    <label>Nominal gaji (Rp)<input id="gr-nominal" type="text" inputmode="numeric" placeholder="Rp 0" autocomplete="off"></label>
+    <label>Gaji masuk ke rekening / pocket<select id="gr-pocket" class="sel"></select></label>
+    <div style="display:flex;gap:10px">
+      <label style="flex:3">Tanggal masuk<input id="gr-date" type="date"></label>
+      <label style="flex:2">Jam<input id="gr-time" type="time"></label>
+    </div>
+    <div id="gr-info" class="muted" style="margin:-6px 0 12px" hidden></div>
+    <p id="gr-error" class="error" role="alert"></p>
+    <button id="gr-save" class="btn primary" type="button">Catat gaji masuk</button>
   </div>
 </div>
 

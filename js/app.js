@@ -607,7 +607,8 @@ function renderGaji() {
     <div class="gj-top"><b>${i === 0 ? "Gaji pertama (awal siklus)" : "Gaji ke-" + (i + 1)}</b>${gj.length > 1 ? `<button class="del-btn" type="button" data-gdel="${i}" aria-label="Hapus gaji ini">🗑</button>` : ""}</div>
     <input class="gj-nama" type="text" maxlength="24" placeholder="Nama, mis. Gaji pokok / Freelance" value="${esc(g.nama)}" autocomplete="off">
     <div class="gj-2"><label>Tanggal<input class="gj-tgl" type="number" inputmode="numeric" min="1" max="31" value="${esc(g.tanggal ?? "")}" placeholder="25"></label>
-    <label>Nominal (Rp)<input class="gj-nom" type="text" inputmode="numeric" value="${esc(g.nominal)}" placeholder="5.000.000" autocomplete="off"></label></div></div>`).join("");
+    <label>Nominal (Rp)<input class="gj-nom" type="text" inputmode="numeric" value="${esc(g.nominal)}" placeholder="5.000.000" autocomplete="off"></label></div>
+    <button class="btn ghost" type="button" data-gterima="${i}" style="margin-top:12px">✔ Gaji diterima</button></div>`).join("");
   updateGajiTotal();
 }
 function updateGajiTotal() {
@@ -626,6 +627,15 @@ $("pf-gaji-list").addEventListener("input", (e) => {
   }
 });
 $("pf-gaji-list").addEventListener("click", (e) => {
+  const t = e.target.closest("[data-gterima]");
+  if (t) {
+    const i = Number(t.dataset.gterima), g = gj[i]; if (!g) return;
+    const nominal = parseRp(g.nominal);
+    if (nominal < 1000) { setMsg("pf-gaji-msg", "Isi nominal gajinya dulu ya."); return; }
+    setMsg("pf-gaji-msg", "");
+    S.terimaGaji({ id: g.id, nama: (g.nama || "").trim().slice(0, 24) || (i === 0 ? "Gaji" : "Gaji " + (i + 1)), nominal });
+    return;
+  }
   const d = e.target.closest("[data-gdel]"); if (!d) return;
   gj.splice(Number(d.dataset.gdel), 1); renderGaji();
 });

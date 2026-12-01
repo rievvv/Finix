@@ -1,10 +1,10 @@
 // pockets.js — Pocket (Bank, E-Wallet, E-Money, Cash), catat transaksi (keluar / masuk / transfer / tarik tunai) dan riwayat.
 import {
-  doc, collection, writeBatch, setDoc, deleteDoc, onSnapshot, increment, serverTimestamp, Timestamp, deleteField,
+  doc, collection, writeBatch, setDoc, getDoc, deleteDoc, onSnapshot, increment, serverTimestamp, Timestamp, deleteField,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
   fmtRp, parseRp, dateKey, fmtTgl, parseKey, prevCycle, splitSalary, savedByPocket,
-  POCKET_TYPES, POCKET_PRESETS, DEFAULT_POCKETS, INCOME_CATEGORIES, CAT_ADMIN, HARI_PANJANG, BULAN_PANJANG, IKON_UMUM, getCycle,
+  POCKET_TYPES, POCKET_PRESETS, DEFAULT_POCKETS, INCOME_CATEGORIES, CAT_ADMIN, CAT_TAGIHAN, HARI_PANJANG, BULAN_PANJANG, IKON_UMUM, getCycle,
 } from "./calc.js";
 
 export function createPockets({ db, S, $, esc, toast }) {
@@ -23,8 +23,35 @@ export function createPockets({ db, S, $, esc, toast }) {
   const harianEnv = () => (S.envelopes.find((e) => e.untukHarian) || S.envelopes[0] || {}).id;
   const catOf = (t) => (t.jenis === "masuk"
     ? INCOME_CATEGORIES.find((c) => c.id === t.categoryId) || { ikon: "➕", nama: "Pemasukan" }
-    : [...S.categories, CAT_ADMIN].find((c) => c.id === t.categoryId) || { ikon: "💸", nama: "Lainnya" });
+    : [...S.categories, CAT_ADMIN, CAT_TAGIHAN].find((c) => c.id === t.categoryId) || { ikon: "💸", nama: "Lainnya" });
   const millis = (t) => (t.tanggal && t.tanggal.toMillis ? t.tanggal.toMillis() : 0);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  // Siklus tempat sebuah tanggal berada (bisa siklus lalu, berjalan, atau depan)
+  const cycleOfKey = (dk) => getCycle(S.profile.tanggalGajian, parseKey(dk));
+  // Batas paling awal yang dimuat aplikasi: 12 siklus ke belakang (sama dengan data yang dimuat di app.js)
+  const windowStartKey = () => { let c = S.cycle; for (let i = 0; i < 11; i++) c = prevCycle(c, S.profile.tanggalGajian); return c.startKey; };
+  const fmtTglLengkap = (k) => parseKey(k).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+  // Siklus selain yang berjalan mungkin belum punya dokumen jatah; dibuat dulu supaya anggarannya benar
+  async function ensureCycleDoc(c) {
+    if (!c || c.id === S.cycle.id) return;
+    const ref = doc(db, "users", uid(), "cycles", c.id);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists() && snap.data().alokasi) return;
+      const base = { mulai: c.startKey, selesai: c.endKey, gajiMasuk: S.profile.gajiBulanan, alokasi: splitSalary(S.profile.gajiBulanan, S.envelopes) };
+      if (!snap.exists()) { base.terpakai = {}; base.totalTerpakai = 0; base.createdAt = serverTimestamp(); }
+      await setDoc(ref, base, { merge: true });
+    } catch (e) { console.error("siklus:", e); }
+  }
+  // Keterangan kecil di bawah kolom tanggal kalau tanggalnya jatuh di siklus lain
+  function dateInfo(dateEl, infoEl) {
+    const dk = dateEl.value;
+    if (!dk || !S.cycle) { infoEl.hidden = true; return; }
+    const c = cycleOfKey(dk);
+    infoEl.hidden = c.id === S.cycle.id;
+    if (!infoEl.hidden) infoEl.textContent = `Tanggal ini ada di siklus ${fmtTgl(c.start)} – ${fmtTgl(c.next)}${c.start > S.cycle.start ? " (belum berjalan)" : ""}, jadi dihitung ke anggaran siklus tersebut.`;
+  }
 
   /* ---------- Berlangganan data pocket (+ pocket awal untuk akun baru) ---------- */
   function listen(onChange) {
@@ -152,7 +179,8 @@ export function createPockets({ db, S, $, esc, toast }) {
   function txRange() {
     const tgl = S.profile.tanggalGajian;
     if (tf.period === "prev") { const p = prevCycle(S.cycle, tgl); return [p.startKey, p.endKey]; }
-    if (tf.period === "all") { let c = S.cycle; for (let i = 0; i < 5; i++) c = prevCycle(c, tgl); return [c.startKey, S.cycle.endKey]; }
+    if (tf.period === "next") { const n = getCycle(tgl, S.cycle.next); return [n.startKey, n.endKey]; }
+    if (tf.period === "all") { const maks = S.txAll.reduce((m, t) => (t.hariKe > m ? t.hariKe : m), S.cycle.endKey); return [windowStartKey(), maks]; }
     return [S.cycle.startKey, S.cycle.endKey];
   }
   // Transaksi sesuai filter yang sedang tampil di layar (dipakai tampilan dan export)
@@ -297,7 +325,7 @@ export function createPockets({ db, S, $, esc, toast }) {
     ].filter(Boolean);
     $("txd-body").innerHTML = `<div class="txd-top"><div class="ic">${esc(c.ikon)}</div><div class="big ${t.jenis === "masuk" ? "n-in" : t.jenis === "keluar" ? "n-out" : ""}">${t.jenis === "masuk" ? "+" : t.jenis === "keluar" ? "−" : ""}${esc(fmtRp(t.nominal))}</div></div>`
       + rows.map(([k, v]) => `<div class="txd-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
-    const kunci = t.terkait ? "Ini biaya admin dari sebuah transfer atau tarik tunai. Ubah lewat transaksi induknya." : t.tagihanId ? "Transaksi ini dari pelunasan tagihan. Untuk mengubahnya, batalkan pelunasan di menu Tagihan." : "";
+    const kunci = t.terkait ? "Ini biaya admin dari sebuah transfer atau tarik tunai. Ubah lewat transaksi induknya." : "";
     $("txd-note").textContent = kunci; $("txd-note").hidden = !kunci;
     $("txd-edit").hidden = !!kunci;
     $("txd-sheet").hidden = false;
@@ -373,7 +401,8 @@ export function createPockets({ db, S, $, esc, toast }) {
     $("x-bebas-wrap").hidden = j !== "keluar";
     if (!io) {
       const btn = (c) => `<button class="cat${c.id === xs.cat ? " sel" : ""}" type="button" data-id="${esc(c.id)}"><span>${esc(c.ikon)}</span>${esc(c.nama)}</button>`;
-      const list = j === "keluar" ? S.categories.filter((c) => !c.bebas) : INCOME_CATEGORIES;
+      const dasar = j === "keluar" ? S.categories.filter((c) => !c.bebas) : INCOME_CATEGORIES;
+      const list = j === "keluar" && xs.edit && xs.edit.tagihanId ? [CAT_TAGIHAN, ...dasar] : dasar;
       $("cats").innerHTML = list.map(btn).join("");
       if (j === "keluar") $("cats-bebas").innerHTML = S.categories.filter((c) => c.bebas).map(btn).join("") + `<button class="cat add" type="button" data-add="1"><span>＋</span>Kategori bebas</button>`;
     }
@@ -394,7 +423,9 @@ export function createPockets({ db, S, $, esc, toast }) {
     $("x-nominal").value = preset.nominal ? preset.nominal.toLocaleString("id-ID") : "";
     $("x-note").value = preset.note || ""; $("x-fee").value = ""; $("x-alok").checked = false; $("x-error").textContent = "";
     const t = dateKey(today0());
-    $("x-date").min = S.cycle.startKey; $("x-date").max = t; $("x-date").value = t;
+    $("x-date").min = windowStartKey(); $("x-date").removeAttribute("max"); $("x-date").value = t;
+    $("x-time").value = hhmm(new Date());
+    dateInfo($("x-date"), $("x-date-info"));
     renderTxForm();
     $("sheet").hidden = false;
     setTimeout(() => $("x-nominal").focus(), 50);
@@ -410,6 +441,7 @@ export function createPockets({ db, S, $, esc, toast }) {
   ["x-t-hari", "x-t-thn"].forEach((id) => $(id).addEventListener("input", infoTagihan));
   $("x-t-bln").addEventListener("change", infoTagihan);
   $("x-fee").addEventListener("input", () => fmtInput($("x-fee")));
+  $("x-date").addEventListener("change", () => dateInfo($("x-date"), $("x-date-info")));
   document.querySelectorAll("#sheet .chip").forEach((b) => { b.onclick = () => { $("x-nominal").value = Number(b.dataset.v).toLocaleString("id-ID"); if (viaTagihan()) { autoBiaya(); infoTagihan(); } }; });
   $("x-jenis").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; xs.jenis = b.dataset.j; xs.cat = null; renderTxForm(); });
   $("x-from").addEventListener("change", () => { if (xs.jenis === "transfer" || xs.jenis === "tarik") { $("x-to").value = ""; fillTo(); } });
@@ -450,8 +482,10 @@ export function createPockets({ db, S, $, esc, toast }) {
     $("x-nominal").value = t.nominal.toLocaleString("id-ID");
     $("x-note").value = t.catatan || ""; $("x-fee").value = fee ? fee.nominal.toLocaleString("id-ID") : "";
     $("x-alok").checked = !!t.alok; $("x-error").textContent = "";
-    const cyc = getCycle(S.profile.tanggalGajian, parseKey(t.hariKe)), hariIni = dateKey(today0());
-    $("x-date").min = cyc.startKey; $("x-date").max = cyc.endKey < hariIni ? cyc.endKey : hariIni; $("x-date").value = t.hariKe;
+    const d0 = t.tanggal && t.tanggal.toDate ? t.tanggal.toDate() : parseKey(t.hariKe), wk = windowStartKey();
+    $("x-date").min = wk < t.hariKe ? wk : t.hariKe; $("x-date").removeAttribute("max"); $("x-date").value = t.hariKe;
+    $("x-time").value = hhmm(d0);
+    dateInfo($("x-date"), $("x-date-info"));
     renderTxForm();
     if (pk(t.pocketId)) $("x-from").value = t.pocketId;
     if (t.jenis === "transfer" || t.jenis === "tarik") { $("x-to").value = ""; fillTo(); if (pk(t.pocketTujuanId)) $("x-to").value = t.pocketTujuanId; }
@@ -478,43 +512,51 @@ export function createPockets({ db, S, $, esc, toast }) {
     toast(`💳 ${nama}: ${n} × ${fmtRp(biaya)} masuk Kalender Tagihan`);
   }
 
-  $("x-save").onclick = () => {
+  $("x-save").onclick = async () => {
     if (viaTagihan()) { simpanTagihan(); return; }
     const err = $("x-error"); err.textContent = "";
     const j = xs.jenis, nominal = parseRp($("x-nominal").value), from = $("x-from").value;
     const io = j === "transfer" || j === "tarik";
     const fee = io ? parseRp($("x-fee").value) : 0;
     const to = io ? $("x-to").value : null;
-    const dk = $("x-date").value;
+    const dk = $("x-date").value, tm = $("x-time").value || "12:00";
+    const edit = xs.edit, feeLama = edit ? S.txAll.filter((x) => x.terkait === edit.id) : [];
+    const katTagihan = !!(edit && edit.tagihanId && xs.cat === CAT_TAGIHAN.id);
     if (!nominal) { err.textContent = "Isi nominalnya dulu ya."; return; }
     if (nominal >= 1e9 || fee >= 1e9) { err.textContent = "Nominalnya terlalu besar."; return; }
     if (!pk(from)) { err.textContent = "Pilih pocketnya dulu ya."; return; }
     if (io && (!to || !pk(to) || to === from)) { err.textContent = "Pilih pocket tujuan yang berbeda dari pocket asal."; return; }
-    if (!io && (!xs.cat || (j === "keluar" && !S.categories.some((c) => c.id === xs.cat)))) { err.textContent = "Pilih kategorinya dulu ya."; return; }
-    const dMin = $("x-date").min, dMax = $("x-date").max;
-    if (!dk || dk < dMin || dk > dMax) { err.textContent = `Tanggal harus antara ${fmtTgl(parseKey(dMin))} dan ${fmtTgl(parseKey(dMax))}.`; return; }
-    const edit = xs.edit, feeLama = edit ? S.txAll.filter((x) => x.terkait === edit.id) : [];
+    if (!io && (!xs.cat || (j === "keluar" && !katTagihan && !S.categories.some((c) => c.id === xs.cat)))) { err.textContent = "Pilih kategorinya dulu ya."; return; }
+    if (!dk) { err.textContent = "Isi tanggalnya dulu ya."; return; }
+    const wk = windowStartKey();
+    if (dk < wk && !(edit && dk === edit.hariKe)) { err.textContent = `Tanggal paling awal yang bisa dipakai ${fmtTglLengkap(wk)} (12 siklus ke belakang).`; return; }
     const keluarDariPocket = j === "masuk" ? 0 : nominal + fee;
     // saat mengubah, nominal lama yang keluar dari pocket yang sama dikembalikan dulu
     const kembali = edit && edit.pocketId === from && edit.jenis !== "masuk" ? edit.nominal + feeLama.reduce((a, f) => a + f.nominal, 0) : 0;
     const bal = (pk(from).saldo || 0) + kembali;
     if (keluarDariPocket && bal < keluarDariPocket && !confirm(`Saldo ${pk(from).nama} (${fmtRp(bal)}) kurang dari ${fmtRp(keluarDariPocket)}. Tetap dicatat?`)) return;
 
-    const u = uid(), now = new Date(), isToday = dk === dateKey(today0());
-    const when = isToday ? now : (() => { const d = parseKey(dk); d.setHours(12); return d; })();
-    const catatan = $("x-note").value.trim().slice(0, 60);
+    // Tanggal + jam bebas dipilih. Siklus mengikuti tanggalnya, jadi bulan lalu atau bulan depan tetap bisa diisi.
+    const u = uid(), now = new Date();
+    const asal = edit && edit.tanggal && edit.tanggal.toDate ? edit.tanggal.toDate() : null;
+    const sama = !!(asal && dk === edit.hariKe && tm === hhmm(asal));
+    const [hh, mi] = tm.split(":").map(Number);
+    const when = parseKey(dk); when.setHours(hh || 0, mi || 0, sama ? asal.getSeconds() : (edit ? 0 : now.getSeconds()), 0);
+    const cycNow = cycleOfKey(dk), cycleId = cycNow.id;
+    const btn = $("x-save"); btn.disabled = true;
+    try { await ensureCycleDoc(cycNow); } finally { btn.disabled = false; }
+
     const batch = writeBatch(db);
-    const cycleId = edit ? (edit.cycleId || S.cycle.id) : S.cycle.id;
     if (edit) { reverse(batch, edit); feeLama.forEach((f) => reverse(batch, f)); } // kembalikan dulu efek lama, lalu tulis ulang
     const ref = edit ? doc(db, "users", u, "transactions", edit.id) : doc(collection(db, "users", u, "transactions"));
-    const tanggal = edit && dk === edit.hariKe && edit.tanggal ? edit.tanggal : Timestamp.fromDate(when);
-    const base = { jenis: j, nominal, pocketId: from, cycleId, catatan, tanggal, hariKe: dk };
+    const tanggal = sama ? edit.tanggal : Timestamp.fromDate(when);
+    const base = { jenis: j, nominal, pocketId: from, cycleId, catatan: $("x-note").value.trim().slice(0, 60), tanggal, hariKe: dk };
     if (edit && edit.tagihanId) base.tagihanId = edit.tagihanId;
     const cyc = doc(db, "users", u, "cycles", cycleId);
     const delta = {}; let n = 1;
 
     if (j === "keluar") {
-      const cat = S.categories.find((c) => c.id === xs.cat);
+      const cat = S.categories.find((c) => c.id === xs.cat) || { id: CAT_TAGIHAN.id, envelopeId: (edit && edit.envelopeId) || harianEnv() };
       batch.set(ref, { ...base, categoryId: cat.id, envelopeId: cat.envelopeId });
       batch.set(cyc, { terpakai: { [cat.envelopeId]: increment(nominal) }, totalTerpakai: increment(nominal) }, { merge: true });
       delta[from] = -nominal;
@@ -540,6 +582,12 @@ export function createPockets({ db, S, $, esc, toast }) {
         n = 2;
       }
     }
+    // Transaksi pelunasan tagihan: data lunas di tagihan ikut disesuaikan supaya "Batal lunas" tetap benar
+    if (edit && edit.tagihanId) {
+      const bill = (S.bills || []).find((x) => x.id === edit.tagihanId);
+      const key = bill && bill.paid ? Object.keys(bill.paid).find((k) => bill.paid[k] && bill.paid[k].tx === edit.id) : null;
+      if (key) batch.update(doc(db, "users", u, "bills", bill.id), { ["paid." + key + ".nom"]: nominal, ["paid." + key + ".cyc"]: cycleId, ["paid." + key + ".at"]: dk, ["paid." + key + ".pk"]: from });
+    }
     applyDelta(batch, delta);
     batch.set(doc(db, "directory", u), { jumlahCatatan: increment(n), lastActive: serverTimestamp() }, { merge: true });
     batch.commit().catch((e) => { console.error(e); toast("Catatan gagal tersimpan: " + (e.code || e.message)); });
@@ -550,6 +598,53 @@ export function createPockets({ db, S, $, esc, toast }) {
     toast(j === "keluar" ? `${catOf({ jenis: j, categoryId: xs.cat }).ikon} ${fmtRp(nominal)} tercatat dari ${pk(from).nama}`
       : j === "masuk" ? `💰 ${fmtRp(nominal)} masuk ke ${pk(from).nama}`
       : `${j === "tarik" ? "🏧" : "🔁"} ${fmtRp(nominal)}: ${pk(from).nama} → ${pk(to).nama}`);
+  };
+
+  /* ---------- Gaji diterima: pilih pocket + tanggal masuk, langsung tercatat sebagai pemasukan Gaji ---------- */
+  const gr = { gaji: null };
+  S.terimaGaji = (g) => {
+    if (!S.pockets.length) { toast("Buat pocket dulu di menu Pocket ya"); return; }
+    gr.gaji = g;
+    const now = new Date();
+    $("gr-title").textContent = `💼 ${g.nama || "Gaji"} diterima`;
+    $("gr-nominal").value = g.nominal ? Number(g.nominal).toLocaleString("id-ID") : "";
+    fillSelect($("gr-pocket"), S.pockets, ls.get("finix-from-gaji"));
+    $("gr-date").min = windowStartKey(); $("gr-date").removeAttribute("max"); $("gr-date").value = dateKey(now);
+    $("gr-time").value = hhmm(now);
+    $("gr-error").textContent = ""; dateInfo($("gr-date"), $("gr-info"));
+    $("gr-sheet").hidden = false;
+  };
+  $("gr-nominal").addEventListener("input", () => fmtInput($("gr-nominal")));
+  $("gr-date").addEventListener("change", () => dateInfo($("gr-date"), $("gr-info")));
+  $("gr-close").onclick = () => { $("gr-sheet").hidden = true; gr.gaji = null; };
+  $("gr-sheet").addEventListener("click", (e) => { if (e.target === $("gr-sheet")) { $("gr-sheet").hidden = true; gr.gaji = null; } });
+  $("gr-save").onclick = async () => {
+    const g = gr.gaji; if (!g) return;
+    const err = $("gr-error"); err.textContent = "";
+    const nominal = parseRp($("gr-nominal").value), pid = $("gr-pocket").value, dk = $("gr-date").value, tm = $("gr-time").value || "08:00";
+    if (!nominal) { err.textContent = "Isi nominal gajinya dulu ya."; return; }
+    if (nominal >= 1e9) { err.textContent = "Nominalnya terlalu besar."; return; }
+    if (!pk(pid)) { err.textContent = "Pilih rekening / pocket tujuannya dulu ya."; return; }
+    if (!dk) { err.textContent = "Isi tanggal masuknya dulu ya."; return; }
+    const wk = windowStartKey();
+    if (dk < wk) { err.textContent = `Tanggal paling awal yang bisa dipakai ${fmtTglLengkap(wk)} (12 siklus ke belakang).`; return; }
+    const cycNow = cycleOfKey(dk);
+    if (S.txAll.some((t) => t.jenis === "masuk" && t.gajiId === g.id && t.cycleId === cycNow.id)
+      && !confirm(`${g.nama || "Gaji"} untuk siklus ${fmtTgl(cycNow.start)} – ${fmtTgl(cycNow.next)} sudah pernah dicatat. Catat lagi?`)) return;
+    const [hh, mi] = tm.split(":").map(Number), when = parseKey(dk); when.setHours(hh || 0, mi || 0, new Date().getSeconds(), 0);
+    const btn = $("gr-save"); btn.disabled = true;
+    try { await ensureCycleDoc(cycNow); } finally { btn.disabled = false; }
+    const u = uid(), batch = writeBatch(db);
+    batch.set(doc(collection(db, "users", u, "transactions")), {
+      jenis: "masuk", nominal, pocketId: pid, categoryId: "gaji", gajiId: g.id, cycleId: cycNow.id,
+      catatan: (g.nama || "Gaji").slice(0, 60), tanggal: Timestamp.fromDate(when), hariKe: dk,
+    });
+    applyDelta(batch, { [pid]: nominal });
+    batch.set(doc(db, "directory", u), { jumlahCatatan: increment(1), lastActive: serverTimestamp() }, { merge: true });
+    batch.commit().catch((e) => { console.error(e); toast("Gaji gagal tersimpan: " + (e.code || e.message)); });
+    ls.set("finix-from-gaji", pid);
+    $("gr-sheet").hidden = true; gr.gaji = null;
+    toast(`💼 ${fmtRp(nominal)} masuk ke ${pk(pid).nama}`);
   };
 
   /* ---------- Pilih pocket (dipakai saat menandai tagihan lunas) ---------- */
@@ -564,6 +659,7 @@ export function createPockets({ db, S, $, esc, toast }) {
   $("pick-close").onclick = () => { $("pick-sheet").hidden = true; };
   $("pick-sheet").addEventListener("click", (e) => { if (e.target === $("pick-sheet")) $("pick-sheet").hidden = true; });
   S.openTx = openTxSheet;
+  S.reverseTx = reverse;
 
   return { listen, renderPockets, renderTx, openTxSheet, rowHtml };
 }

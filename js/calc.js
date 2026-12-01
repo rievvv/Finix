@@ -404,6 +404,9 @@ export const INCOME_CATEGORIES = [
 // Kategori "virtual" untuk biaya admin transfer/tarik tunai (tidak disimpan sebagai kategori anggaran)
 export const CAT_ADMIN = { id: 'admin', nama: 'Biaya Admin', ikon: '🏦' };
 
+// Kategori "virtual" untuk pembayaran tagihan (tombol Lunas di menu Tagihan)
+export const CAT_TAGIHAN = { id: 'tagihan', nama: 'Tagihan', ikon: '🧾' };
+
 // Pemasukan vs pengeluaran dalam satu rentang. Transfer & tarik tunai TIDAK dihitung (hanya pindah pocket).
 export function cashflow({ tx, startKey, endKey, today = new Date() }) {
   const todayKey = dateKey(startOfDay(today));

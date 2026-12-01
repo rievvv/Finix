@@ -6,7 +6,7 @@ import {
   fmtRp, parseRp, dateKey, fmtTgl, computeGuard, prevCycle, analyze, compareWithPrevious, cycleTotals,
   avgSpendByCategory, suggestBudgets, planMoney, paidKey, occurrencesInMonth, occurrencesInRange,
   billStatus, tenorSchedule, catBudget, dailyTotal, countWeekdays, HARI_URUT, IKON_UMUM, monthCells, parseKey, fmtRingkas, HARI_SINGKAT, BULAN_PANJANG,
-  cashflow, flowByCycle, forecastBalance, CAT_ADMIN, POCKET_TYPES, splitSalary, gajiList, salaryDateInCycle, savingProgress,
+  cashflow, flowByCycle, forecastBalance, CAT_ADMIN, CAT_TAGIHAN, POCKET_TYPES, splitSalary, gajiList, salaryDateInCycle, savingProgress,
 } from "./calc.js";
 import { createReports } from "./laporan.js";
 
@@ -95,7 +95,7 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     const c = S.cycle, tgl = S.profile.tanggalGajian, gaji = S.profile.gajiBulanan || 0;
     const g = guard(), m = (n) => esc(S.mask(fmtRp(n)));
     const f = cashflow({ tx: S.txAll, startKey: c.startKey, endKey: c.endKey });
-    const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN]), envelopes: S.envelopes, startKey: c.startKey, endKey: c.endKey });
+    const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN, CAT_TAGIHAN]), envelopes: S.envelopes, startKey: c.startKey, endKey: c.endKey });
     const out = [];
     if (g.status === "merah") out.push(["🚨", g.remaining <= 0 ? "Jatah harianmu sudah habis. <b>Tahan dulu belanja keinginan</b> sampai gajian dan hanya bayar yang benar-benar perlu." : "Tempo belanjamu terlalu cepat. Coba <b>pangkas 1–2 pengeluaran non-esensial</b> (jajan, hiburan) mulai hari ini supaya uang cukup sampai gajian."]);
     else if (g.status === "kuning") out.push(["⚠️", "Pengeluaranmu mendekati batas harian. Tunda dulu pembelian yang <b>bukan kebutuhan</b> selama 2–3 hari ke depan."]);
@@ -212,7 +212,7 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     $("dash-custom").hidden = dash.period !== "custom";
     if (dash.period === "custom") { $("dash-from").value = startKey; $("dash-to").value = endKey; }
     const todayKey = dateKey(today0());
-    const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN]), envelopes: S.envelopes, startKey, endKey });
+    const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN, CAT_TAGIHAN]), envelopes: S.envelopes, startKey, endKey });
     $("dash-range").textContent = `${fmtTgl(parseKey(startKey))} – ${fmtTgl(parseKey(endKey))}`;
     // Tampilan tahunan cukup diagram garis (di bagian arus keuangan), jadi analisis detail disembunyikan
     const tahunan = dash.period === "year";
@@ -706,12 +706,11 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
   function payBill(bill, y, m, pocketId, nom) {
     const env = billEnvelope();
     if (!env) { toast("Pos untuk tagihan belum ada"); return; }
-    const cat = S.categories.find((k) => k.envelopeId === env.id) || { id: "cicilan" };
     const uid = S.user.uid, now = new Date();
     const txRef = doc(collection(db, "users", uid, "transactions"));
     const batch = writeBatch(db);
     batch.set(txRef, {
-      jenis: "keluar", nominal: nom, pocketId, categoryId: cat.id, envelopeId: env.id, cycleId: S.cycle.id,
+      jenis: "keluar", nominal: nom, pocketId, categoryId: CAT_TAGIHAN.id, envelopeId: env.id, cycleId: S.cycle.id,
       catatan: `Tagihan: ${bill.nama}`.slice(0, 60), tanggal: Timestamp.fromDate(now), hariKe: dateKey(now), tagihanId: bill.id,
     });
     batch.update(doc(db, "users", uid, "cycles", S.cycle.id), { ["terpakai." + env.id]: increment(nom), totalTerpakai: increment(nom) });
@@ -727,12 +726,17 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     if (!info) return;
     const uid = S.user.uid;
     const batch = writeBatch(db);
-    if (info.tx) batch.delete(doc(db, "users", uid, "transactions", info.tx));
-    if (info.pk && S.pockets.some((p) => p.id === info.pk)) batch.update(doc(db, "users", uid, "pockets", info.pk), { saldo: increment(info.nom || bill.nominal) });
-    const env = billEnvelope();
-    if (info.cyc && env) batch.update(doc(db, "users", uid, "cycles", info.cyc), { ["terpakai." + env.id]: increment(-(info.nom || bill.nominal)), totalTerpakai: increment(-(info.nom || bill.nominal)) });
+    // Transaksi pelunasan bisa diedit (nominal, pocket, tanggal), jadi yang dibalik adalah data transaksi terkini
+    const tx = info.tx ? S.txAll.find((x) => x.id === info.tx) : null;
+    if (tx && S.reverseTx) S.reverseTx(batch, tx);
+    else {
+      if (info.tx) batch.delete(doc(db, "users", uid, "transactions", info.tx));
+      if (info.pk && S.pockets.some((p) => p.id === info.pk)) batch.update(doc(db, "users", uid, "pockets", info.pk), { saldo: increment(info.nom || bill.nominal) });
+      const env = billEnvelope();
+      if (info.cyc && env) batch.update(doc(db, "users", uid, "cycles", info.cyc), { ["terpakai." + env.id]: increment(-(info.nom || bill.nominal)), totalTerpakai: increment(-(info.nom || bill.nominal)) });
+      batch.set(doc(db, "directory", uid), { jumlahCatatan: increment(-1) }, { merge: true });
+    }
     batch.update(doc(db, "users", uid, "bills", bill.id), { ["paid." + paidKey(y, m)]: deleteField() });
-    batch.set(doc(db, "directory", uid), { jumlahCatatan: increment(-1) }, { merge: true });
     batch.commit().catch((err) => { console.error(err); toast("Gagal membatalkan. Coba lagi ya."); });
     toast("Status lunas dibatalkan");
   }
@@ -926,7 +930,7 @@ export function createFeatures({ db, S, $, esc, toast, go }) {
     bangun: () => {
       const { startKey, endKey } = dashRange();
       const f = cashflow({ tx: S.txAll, startKey, endKey });
-      const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN]), envelopes: S.envelopes, startKey, endKey });
+      const a = analyze({ tx: S.txAll, categories: S.categories.concat([CAT_ADMIN, CAT_TAGIHAN]), envelopes: S.envelopes, startKey, endKey });
       const rows = flowByCycle(S.txAll, S.profile.tanggalGajian, 6);
       const todayKey = dateKey(today0());
       return {
